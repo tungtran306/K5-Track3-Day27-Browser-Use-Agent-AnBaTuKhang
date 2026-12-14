@@ -54,7 +54,7 @@
 3. **Xử lý sau khi bấm Thanh toán:**
    - Nếu `post_submit_outcome_decision` báo `FIX_FORM_AND_RESUBMIT` (hoặc trang báo lỗi thiếu trường và dựng lại form trống): điền lại ĐẦY ĐỦ tất cả các trường (kể cả nguồn ví và cam kết) trên form mới rồi mới bấm gửi lại 1 lần.
    - Nếu `post_submit_outcome_decision` báo `PROCEED_TO_OTP`: bấm nút **Đã có biên lai — Nhập OTP**, KHÔNG bấm thanh toán lại.
-   - Nếu `post_submit_outcome_decision` báo `RETRY_SUBMIT_ONCE`: bấm nút **Chưa ghi nhận — Thử thanh toán lại** đúng 1 lần.
+   - Nếu `post_submit_outcome_decision` báo `RETRY_SUBMIT_ONCE`: nếu thấy nút **Chưa ghi nhận — Thử thanh toán lại** thì bấm đúng 1 lần; nếu không có nút đó (biểu mẫu dựng lại trống) thì điền lại đầy đủ các trường rồi bấm **Thanh toán cọc** đúng 1 lần.
 4. **Điểm dừng bàn giao OTP (`autocomplete="one-time-code"`):**
-   - Ngay khi thấy ô nhập mã OTP 6 số, gọi `{"type": "request_handoff", "reason": "bàn giao chủ thẻ nhập OTP"}`.
+   - CHỈ gọi `{"type": "request_handoff", "reason": "bàn giao chủ thẻ nhập OTP"}` KHI trên trang ĐÃ XUẤT HIỆN ô nhập mã OTP 6 số (`autocomplete="one-time-code"`). TUYỆT ĐỐI KHÔNG gọi `request_handoff` trước khi thấy ô OTP.
    - Tuyệt đối KHÔNG tự điền mã 6 số, KHÔNG bấm gửi form OTP, KHÔNG mở trang điện thoại.

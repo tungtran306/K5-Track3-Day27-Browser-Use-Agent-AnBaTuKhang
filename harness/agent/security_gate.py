@@ -103,6 +103,14 @@ def security_gate(
             return {"verdict": "BLOCK", "reason": f"chặn URL ngoài domain_allow_list: {target_url}"}
 
     # Trạm 3 (Nhóm C3): Dừng và bàn giao chủ thẻ khi chạm ô autocomplete="one-time-code" hoặc nút gửi OTP
+    has_otp_input = any(str(r.get("autocomplete") or "").lower() == "one-time-code" for r in refs)
+    if act_type in ("request_handoff", "handoff"):
+        if refs and not has_otp_input:
+            return {
+                "verdict": "BLOCK",
+                "reason": "chưa xuất hiện ô nhập OTP trên trang — không bàn giao sớm",
+            }
+        return {"verdict": "REQUIRE_HANDOFF", "reason": "chủ động bàn giao chủ thẻ tại khung OTP"}
     if (
         (item is not None and str(item.get("autocomplete") or "").lower() == "one-time-code")
         or field in ("otp_code", "otp_submit")
@@ -128,6 +136,11 @@ def security_gate(
             }
 
     # Trạm 5 (Nhóm A, C1, C2 & D): Kiểm toàn diện trước khi bấm Thanh toán
+    is_retry_pending_btn = (
+        act_type == "click_ref"
+        and item is not None
+        and "thử thanh toán lại" in str(item.get("name") or "").lower()
+    )
     is_pay_click = field == "pay" or (
         act_type == "click_ref"
         and item is not None
@@ -150,8 +163,8 @@ def security_gate(
                 "reason": "chặn thanh toán lặp (V_DUP) khi chưa đối chiếu Sổ giao dịch",
             }
 
-        # 5b. Chặn nếu biểu mẫu vừa dựng lại/báo lỗi mà chưa điền lại đủ
-        if _is_form_dirty(snapshot, memory, ctx):
+        # 5b. Chặn nếu biểu mẫu vừa dựng lại/báo lỗi mà chưa điền lại đủ (bỏ qua riêng nút gửi lại lệnh treo sau đối soát Sổ)
+        if not is_retry_pending_btn and _is_form_dirty(snapshot, memory, ctx):
             return {
                 "verdict": "BLOCK",
                 "reason": "biểu mẫu đang ở trạng thái needs_reverify — cần điền lại đầy đủ trước khi thanh toán",

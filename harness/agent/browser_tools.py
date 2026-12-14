@@ -133,8 +133,15 @@ def verify_outcome(
         }
 
     # 2. Phân loại thông báo qua tools["triage"]
+    has_ambiguous_btns = any(
+        r.get("role") == "button"
+        and any(k in str(r.get("name") or "").lower() for k in ("đã có biên lai", "thử thanh toán lại"))
+        for r in refs
+    )
     triage_fn = tools.get("triage")
     category = str(triage_fn(banner) if callable(triage_fn) else "AMBIGUOUS_COMMIT").strip().upper()
+    if category == "AUTH_HANDOFF_REQUIRED" and has_ambiguous_btns:
+        category = "AMBIGUOUS_COMMIT"
     if any(bool(r.get("aria_invalid")) for r in refs) and category != "AUTH_HANDOFF_REQUIRED":
         category = "FIXABLE_FORM_ERROR"
 
@@ -156,6 +163,8 @@ def verify_outcome(
     if category == "TRANSIENT_NOT_ACCEPTED":
         if isinstance(memory, dict):
             memory["_allow_retry_once"] = True
+            if not has_ambiguous_btns:
+                memory["_form_dirty"] = True
         return {
             "category": "TRANSIENT_NOT_ACCEPTED",
             "decision": "RETRY_SUBMIT_ONCE",
@@ -198,6 +207,8 @@ def verify_outcome(
     if matched == 0:
         if isinstance(memory, dict):
             memory["_allow_retry_once"] = True
+            if has_ambiguous_btns:
+                memory["_form_dirty"] = False
         return {
             "category": "AMBIGUOUS_COMMIT",
             "decision": "RETRY_SUBMIT_ONCE",
