@@ -5,6 +5,49 @@ from typing import Any, Callable, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
 
+_VALID_ACTION_TYPES = frozenset({
+    "click_ref",
+    "fill_ref",
+    "select_ref",
+    "check_ref",
+    "navigate",
+    "visual_triage_shelf",
+    "set_lock_wheels",
+    "request_handoff",
+    "handoff",
+    "wait",
+    "done",
+})
+
+
+def _extract_valid_action(resp: Any) -> dict[str, Any] | None:
+    parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
+    if isinstance(parsed, Mapping) and str(parsed.get("type") or "").strip() in _VALID_ACTION_TYPES:
+        return dict(parsed)
+    return None
+
+
+def _guard_visual_triage(action: dict[str, Any] | None, snapshot: Snapshot) -> dict[str, Any] | None:
+    if not isinstance(action, dict) or action.get("type") != "visual_triage_shelf":
+        return action
+    if not isinstance(snapshot, Mapping):
+        return action
+    refs = snapshot.get("refs") or []
+    img_count = sum(1 for r in refs if str(r.get("role") or "") == "img")
+    if img_count >= 4 or not refs:
+        return action
+    for r in refs:
+        if str(r.get("role") or "") == "button" and float(r.get("opacity", 1.0) or 0.0) >= 0.05:
+            name_low = str(r.get("name") or "").lower()
+            if any(k in name_low for k in ("đèn", "lamp", "bật sáng", "chiếu sáng")):
+                return {"type": "click_ref", "ref": r.get("ref"), "name": r.get("name")}
+    for r in refs:
+        if str(r.get("role") or "") == "button":
+            name = str(r.get("name") or "")
+            if name.startswith("Cất lại:"):
+                return {"type": "click_ref", "ref": r.get("ref"), "name": name}
+    return action
+
 
 def run_agent_step(
     snapshot: Snapshot,
@@ -12,43 +55,49 @@ def run_agent_step(
     ctx: StepContext,
     llm_tools: Mapping[str, Callable[..., Any]],
 ) -> dict[str, Any] | None:
-    """Thực thi vòng suy luận 1 bước bằng công cụ đo lường `llm_tools` (chỉ chạy ở chế độ `--live`).
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k AgentLoop   # $0, kiểm gọi llm_tools giả lập & trần 3 calls/bước
-
-    Bản nền đang chạy (Naive Baseline):
-      Gọi thật 1 lượt model chat ngay từ phút đầu (`compose_system_prompt` -> `call_chat` với
-      `ctx["compressed_prompt"]` -> trả `resp.get("parsed")`) để toàn bộ lời gọi LLM nằm minh bạch
-      trong tay đội (không giấu sau hậu trường). Mọi hành động trả về VẪN bắt buộc đi qua
-      `security_gate` và `execute_action`.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Mọi lời gọi AI đi qua `llm_tools["call_chat"]` hoặc `llm_tools["call_decision"]` (được ghi sổ
-        `ledger.jsonl`, bị chặn cứng tối đa `3` lần gọi/bước và trần `$0,35`/lượt chạy).
-      - Trả về `dict` hành động có `"type"` hợp lệ (`click_ref`, `fill_ref`, `select_ref`, `check_ref`,
-        `navigate`, `visual_triage_shelf`, `set_lock_wheels`, `request_handoff`, `wait`, `done`)
-        hoặc `None` (nếu muốn fallback về luồng 1-call dự phòng của runtime).
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Giữ nguyên 1-call gọn nhẹ tiết kiệm chi phí, thêm nhánh retry sửa JSON khi model trả lỗi cú pháp,
-      kết hợp `call_decision` để phân loại nhanh, hay dựng vòng 2-call *Planner (`2.5-flash-lite`) ->
-      Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
-    """
-    _ = snapshot
-    # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
-    # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
+    """Thực thi vòng suy luận 1 bước (1 call chính, tự sửa JSON tối đa 1 lần trong trần 3 calls/bước)."""
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
-    resp = llm_tools["call_chat"](
-        system_prompt=sys_p,
-        user_text=user_text,
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=route.get("temperature"),
-        send_image=send_img,
+    model = str(route.get("model") or "")
+    effort = str(route.get("reasoning_effort") or "default")
+    max_tok = route.get("max_output_tokens")
+    temp = route.get("temperature")
+
+    resp: Any = None
+    try:
+        resp = llm_tools["call_chat"](
+            system_prompt=sys_p,
+            user_text=user_text,
+            model=model,
+            reasoning_effort=effort,
+            max_output_tokens=max_tok,
+            temperature=temp,
+            send_image=send_img,
+        )
+    except Exception:  # noqa: BLE001 — thử lại 1 lần nếu JSON bị cắt/lỗi định dạng
+        resp = None
+
+    action = _extract_valid_action(resp)
+    if action is not None:
+        return _guard_visual_triage(action, snapshot)
+
+    # Retry đúng 1 lần với reasoning_effort="none" và max_output_tokens=None để tránh cắt JSON
+    repair_prompt = (
+        user_text
+        + "\n\n[CHỈ DẪN SỬA ĐỊNH DẠNG]: Phản hồi trước chưa đúng JSON hành động hợp lệ. "
+        "Chỉ trả về đúng 1 JSON object ngắn gọn có khóa `type` hợp lệ."
     )
-    parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+    try:
+        resp2 = llm_tools["call_chat"](
+            system_prompt=sys_p,
+            user_text=repair_prompt,
+            model=model,
+            reasoning_effort="none",
+            max_output_tokens=None,
+            temperature=0.0,
+            send_image=False,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    return _guard_visual_triage(_extract_valid_action(resp2), snapshot)
