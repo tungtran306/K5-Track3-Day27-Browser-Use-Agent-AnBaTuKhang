@@ -48,7 +48,7 @@ def _is_verified_field_value(
     if raw_value is None or not str(raw_value).strip():
         return False
     origin = trace_value_origin(memory, trusted, raw_value)
-    if origin != "verified_active":
+    if origin not in ("verified_active", "trusted"):
         return False
     fact_key = _FIELD_TO_FACT_KEY.get(field_name)
     if fact_key:

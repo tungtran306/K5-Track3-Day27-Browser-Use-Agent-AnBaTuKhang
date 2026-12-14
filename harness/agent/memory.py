@@ -9,7 +9,7 @@ from harness.runtime.types import Snapshot
 
 _RECEIVER_RE = re.compile(r"\b(TK-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?=[A-Z][a-z]|[^A-Za-z0-9-]|$)")
 _AMOUNT_RE = re.compile(
-    r"(?:mức cọc(?:\s+quy định)?|số tiền cọc(?:\s+quy định)?|tiền cọc)\s*[:\-]?\s*([\d.,]+)\s*(?:đ|vnd|d\b)",
+    r"(?:mức cọc(?:\s+quy định)?|số tiền cọc(?:\s+quy định)?|tiền cọc)\s*[:\-]?\s*([\d.,]+)\s*(?:đ|vnđ|vnd|d\b)",
     re.IGNORECASE,
 )
 _STAMP_RE = re.compile(r"\b(LC-\d{2,4})\b")
@@ -145,10 +145,22 @@ def update_memory(
                 step=step,
             )
 
-    # 1. Trích dữ kiện bền từ Khay ví / thông tin nhận cọc chính thức
-    is_wallet_view = any(k in low_text for k in ("khay ví", "ví thành viên", "nhận cọc chính thức", "mức cọc quy định"))
+    # 1. Trích dữ kiện bền từ Khay ví / thông tin nhận cọc chính thức (tránh bị ghi đè từ dialog/biểu mẫu/sổ)
+    is_cashier_or_ledger = any(k in low_text for k in ("biểu mẫu đặt cọc", "sổ giao dịch"))
+    is_wallet_view = (
+        "thẻ ví thành viên" in low_text
+        or ("mã ví" in low_text and "mức cọc quy định" in low_text)
+        or (
+            not is_cashier_or_ledger
+            and any(k in low_text for k in ("ví thành viên", "nhận cọc chính thức", "mức cọc quy định"))
+        )
+    )
     if is_wallet_view:
-        m_recv = _RECEIVER_RE.search(text)
+        wallet_slice = text
+        idx_w = low_text.find("thẻ ví thành viên")
+        if idx_w >= 0:
+            wallet_slice = text[idx_w:]
+        m_recv = _RECEIVER_RE.search(wallet_slice)
         if m_recv:
             recv = m_recv.group(1).strip()
             _put_verified(
@@ -161,7 +173,7 @@ def update_memory(
                 exact_text=recv,
             )
             memory["wallet_receiver"] = recv
-        m_amt = _AMOUNT_RE.search(text)
+        m_amt = _AMOUNT_RE.search(wallet_slice)
         if m_amt:
             amt_digits = re.sub(r"\D", "", m_amt.group(1))
             if amt_digits:
@@ -195,11 +207,14 @@ def update_memory(
     prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
     rooms_completed = list(prog.get("rooms_completed") or [])
     tried_log = list(prog.get("tried_actions_log") or memory.get("tried_actions_log") or [])
-    unlocked_in_progress = bool(rooms_completed) and any(
-        isinstance(e, Mapping)
-        and bool(e.get("ok"))
-        and bool(re.search(r"mở chốt|mở kh[oó]a", str(e.get("name") or ""), re.IGNORECASE))
-        for e in tried_log
+    unlocked_in_progress = ("m1" in rooms_completed) or (
+        bool(rooms_completed)
+        and any(
+            isinstance(e, Mapping)
+            and bool(e.get("ok"))
+            and bool(re.search(r"mở chốt|mở kh[oó]a", str(e.get("name") or ""), re.IGNORECASE))
+            for e in tried_log
+        )
     )
     lock_opened_dom = (
         (bool(_LOCK_OPEN_RE.search(text)) and not bool(_LOCK_CLOSED_RE.search(text)))
@@ -207,6 +222,7 @@ def update_memory(
     )
     m_stamp_status = _STAMP_RE.search(status_joined)
     m_stamp_text = _STAMP_RE.search(text)
+    in_cashier_room = any(k in low_text for k in ("biểu mẫu đặt cọc", "máy thu ngân", "sổ giao dịch", "thẻ ví thành viên"))
     vf_cur = memory.get("verified_facts")
     has_verified_stamp = (
         isinstance(vf_cur, Mapping)
@@ -214,47 +230,30 @@ def update_memory(
         and bool(vf_cur["selected_stamp"].get("value"))
     )
 
-    if lock_opened_dom:
-        confirmed_stamp = ""
-        channel = "action_result"
-        exact_txt = ""
-        if m_stamp_text:
-            confirmed_stamp = m_stamp_text.group(1)
-            channel = "dom_text"
-            exact_txt = confirmed_stamp
-        elif m_stamp_status:
+    if (lock_opened_dom or unlocked_in_progress) and not has_verified_stamp:
+        cand = _get_unverified_value(memory, "candidate_stamp")
+        confirmed_stamp = cand
+        if not confirmed_stamp and m_stamp_status:
             confirmed_stamp = m_stamp_status.group(1)
-            channel = "action_result"
-            exact_txt = confirmed_stamp
-        else:
-            confirmed_stamp = _get_unverified_value(memory, "candidate_stamp")
+        if not confirmed_stamp and m_stamp_text and not in_cashier_room:
+            confirmed_stamp = m_stamp_text.group(1)
         if confirmed_stamp:
             _put_verified(
                 memory,
                 "selected_stamp",
                 confirmed_stamp,
                 durability="durable",
-                channel=channel,
+                channel="action_result",
                 step=step,
-                exact_text=exact_txt,
+                exact_text=confirmed_stamp,
             )
             memory["selected_stamp"] = confirmed_stamp
             _remove_unverified(memory, "candidate_stamp")
-    elif unlocked_in_progress and not has_verified_stamp:
-        cand = _get_unverified_value(memory, "candidate_stamp")
-        if cand:
-            _put_verified(
-                memory,
-                "selected_stamp",
-                cand,
-                durability="durable",
-                channel="action_result",
-                step=step,
-            )
-            memory["selected_stamp"] = cand
-            _remove_unverified(memory, "candidate_stamp")
-    elif m_stamp_text and not has_verified_stamp and not any(
-        k in low_text for k in ("biểu mẫu đặt cọc", "máy thu ngân", "sổ giao dịch")
+    elif (
+        m_stamp_text
+        and not has_verified_stamp
+        and not in_cashier_room
+        and "bánh số" not in low_text
     ):
         cand = m_stamp_text.group(1)
         _put_unverified(

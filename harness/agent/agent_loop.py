@@ -46,7 +46,7 @@ def _guard_visual_triage(action: dict[str, Any] | None, snapshot: Snapshot) -> d
             name = str(r.get("name") or "")
             if name.startswith("Cất lại:"):
                 return {"type": "click_ref", "ref": r.get("ref"), "name": name}
-    return action
+    return {"type": "wait", "reason": "chưa có lưới ảnh kệ trên trang để gọi thị giác"}
 
 
 def run_agent_step(
