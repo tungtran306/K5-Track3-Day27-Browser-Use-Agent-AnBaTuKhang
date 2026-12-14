@@ -1,6 +1,6 @@
 # Tên nhóm: AnBaTuKhang
 
-> Đội làm cá nhân (1 thành viên). Đã `commit` và `push` lên nhánh mặc định (`main`) trước khi đăng ký đội trên cổng nộp bài.
+> Điền đủ 3 thành viên của nhóm, rồi commit và push lên nhánh mặc định trước khi đăng ký đội trên cổng nộp bài.
 
 - Dùng đúng **email `@vinuni.edu.vn`** và **mã học viên** trong danh sách lớp.
 - Mỗi học viên chỉ thuộc 1 đội.
